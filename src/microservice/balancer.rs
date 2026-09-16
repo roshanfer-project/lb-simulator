@@ -748,7 +748,14 @@ pub struct DownstreamBalancer {
     caller_queue_counts: HashMap<(String, usize), u32>,
     #[serde(skip)]
     caller_lb_queue_occupancy: Arc<Mutex<HashMap<(String, usize), OccupancyAccumulator>>>,
+    #[serde(skip)]
+    candidate_pool: CandidatePool,
+    #[serde(skip)]
+    r_remove_accum: f64,
+    #[serde(skip)]
+    r_probe_accum: f64,
     pub outputs: Vec<Output<ReplicaInput>>,
+    pub probe_outputs: Vec<Output<Probe>>,
 }
 
 impl DownstreamBalancer {
@@ -784,7 +791,11 @@ impl DownstreamBalancer {
             waiting_servers: VecDeque::new(),
             caller_queue_counts: HashMap::new(),
             caller_lb_queue_occupancy,
+            candidate_pool: CandidatePool::new(pool_cap(n_servers)),
+            r_remove_accum: 0.0,
+            r_probe_accum: 0.0,
             outputs: (0..n_servers).map(|_| Output::default()).collect(),
+            probe_outputs: (0..n_servers).map(|_| Output::default()).collect(),
         }
     }
 
@@ -870,6 +881,49 @@ impl DownstreamBalancer {
             self.dispatch_to_server(server_idx, call).await;
         }
     }
+
+    async fn issue_probes(&mut self, n_servers: usize) {
+        let n = apply_r_probe(&mut self.r_probe_accum, R_PROBE);
+        let targets = sample_probe_targets(n_servers, &self.candidate_pool, n);
+        let sender_id = self.lb_id;
+        for server_idx in targets {
+            if server_idx < self.probe_outputs.len() {
+                self.probe_outputs[server_idx]
+                    .send(Probe { sender_id })
+                    .await;
+            }
+        }
+    }
+
+    async fn dispatch_prequal(&mut self, call: OutboundCall, cx: &Context<Self>) {
+        let n_servers = self.local_inflight.len();
+        if n_servers == 0 {
+            return;
+        }
+
+        apply_r_remove(&mut self.candidate_pool, &mut self.r_remove_accum, R_REMOVE);
+        let global_idx = if let Some(server_idx) = self.candidate_pool.select_best() {
+            server_idx
+        } else {
+            rng::random_usize_range(0..n_servers)
+        };
+
+        if let Some(tracer) = &self.tracer {
+            tracer.log(
+                call.hop.trace,
+                cx.time(),
+                call.hop.request_id,
+                &format!(
+                    "DownstreamBalancer(target={}) prequal -> server={global_idx} endpoint={}",
+                    self.target_microservice, call.hop.endpoint
+                ),
+            );
+        }
+
+        self.dispatch_to_server(global_idx, call).await;
+        self.candidate_pool.after_dispatch(global_idx, B_REUSE);
+        self.issue_probes(n_servers).await;
+    }
 }
 
 #[Model]
@@ -931,6 +985,11 @@ impl DownstreamBalancer {
                 self.queue.push_back(call);
             }
             self.dispatch_waiting(cx.time()).await;
+            return;
+        }
+
+        if self.lb_policy.is_cl_prequal() {
+            self.dispatch_prequal(call, cx).await;
             return;
         }
 
@@ -1023,6 +1082,14 @@ impl DownstreamBalancer {
                 release.response_time_ms as f64,
             );
         }
+    }
+
+    pub async fn probe_reply(&mut self, reply: ReplicaProbeReply, _cx: &Context<Self>) {
+        if !self.lb_policy.is_cl_prequal() {
+            return;
+        }
+        self.candidate_pool
+            .ingest_reply(reply.server_idx, reply.rif);
     }
 }
 

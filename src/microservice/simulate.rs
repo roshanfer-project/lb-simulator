@@ -539,10 +539,11 @@ fn validate_ms_shared_subset(
             | LoadBalancePolicyKind::ClLr
             | LoadBalancePolicyKind::ClR
             | LoadBalancePolicyKind::ClRr
+            | LoadBalancePolicyKind::ClPrequal
             | LoadBalancePolicyKind::Corr
     ) {
         return Err(
-            "--lb-subset-size is not supported with --lb-policy cl, cl-lr, cl-r, cl-rr, or corr"
+            "--lb-subset-size is not supported with --lb-policy cl, cl-lr, cl-r, cl-rr, cl-prequal, or corr"
                 .into(),
         );
     }
@@ -718,6 +719,7 @@ fn run_inner(args: &MsArgs) -> Result<Option<MsStats>, Box<dyn std::error::Error
     let is_amphiqueue_share = args.lb_policy.is_amphiqueue_share();
     let uses_amphiqueue_protocol = args.lb_policy.uses_amphiqueue_protocol();
     let is_prequal = args.lb_policy.is_prequal();
+    let is_cl_prequal = args.lb_policy.is_cl_prequal();
     let amphiqueue_share = args.amphiqueue_share.max(1);
     let pull_audit = args.pull_audit.clone();
     let centralized_audit = args.centralized_audit.clone();
@@ -877,6 +879,9 @@ fn run_inner(args: &MsArgs) -> Result<Option<MsStats>, Box<dyn std::error::Error
                     server_mailboxes.get(&(pending.target_microservice.clone(), server_idx))
                 {
                     pending.balancer.outputs[server_idx].connect(Replica::input, mb);
+                    if is_cl_prequal {
+                        pending.balancer.probe_outputs[server_idx].connect(Replica::probe, mb);
+                    }
                 }
             }
         }
@@ -1481,6 +1486,17 @@ fn run_inner(args: &MsArgs) -> Result<Option<MsStats>, Box<dyn std::error::Error
                         probe_reply_outputs.insert(pending.rb_id, output);
                     }
                 }
+            } else if is_cl_prequal && downstream_target_set.contains(microservice_id) {
+                let lb_id = server_to_lb
+                    .get(microservice_id)
+                    .map(|owned| owned[i])
+                    .expect("server_to_lb for cl-prequal target");
+                let db_address = downstream_balancer_addresses
+                    .get(&(microservice_id.clone(), lb_id))
+                    .expect("downstream balancer address");
+                let mut output = Output::default();
+                output.connect(DownstreamBalancer::probe_reply, db_address);
+                probe_reply_outputs.insert(lb_id, output);
             }
 
             let jbsq_n = if args.lb_policy.is_jbsq() && pull_output.is_some() {

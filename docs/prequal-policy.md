@@ -19,7 +19,7 @@ See also:
 | Probing | None | Fractional `r_probe` probes per request (async, off critical path) |
 | Candidate memory | Subset / samples only | Reusable probe pool |
 | `--lb-subset-size` | Supported | **Rejected** if `> 0` |
-| `ms` simulator | Supported (shared policies) | Outbound `ReplicaBalancer` only (ingress stays P2C) |
+| `ms` simulator | Supported (shared policies) | Outbound `ReplicaBalancer` only (ingress stays P2C); `cl-prequal` uses a shared `DownstreamBalancer` pool |
 
 Probe RPCs use zero-delay nexosim messages (same delivery model as `release`). The current request never waits for probe replies; it uses the pool built from prior probes.
 
@@ -131,6 +131,19 @@ flowchart LR
   D1 -->|"ReplicaProbeReply RIF"| RB
 ```
 
+`--lb-policy cl-prequal` is the shared-outbound variant: same probe-pool algorithm, but one `DownstreamBalancer` candidate pool per downstream target (all callers share it). Ingress stays P2C. `lb --lb-policy cl-prequal` is rejected.
+
+```mermaid
+flowchart LR
+  User --> EdgeC["EdgeBalancer P2C"]
+  EdgeC --> R0C["Caller replica"]
+  R0C --> GW["OutboundGateway"]
+  GW --> DB["DownstreamBalancer cl-prequal pool"]
+  DB -->|"Task"| D0C["Target replica"]
+  DB -->|"Probe"| D1C["Target replica"]
+  D1C -->|"ReplicaProbeReply RIF"| DB
+```
+
 ## Per-request lifecycle
 
 1. **`r_remove`** — accumulate `0.3`; while debt `≥ 1`, drop highest-RIF candidate (oldest on ties).
@@ -142,7 +155,7 @@ flowchart LR
 
 ## Incompatibilities
 
-- `--lb-subset-size > 0` — rejected (both `lb` and `ms`)
+- `--lb-subset-size > 0` — rejected (both `lb` and `ms`; also `cl-prequal`)
 - `--pull-policy` / `--amphiqueue-sched` — rejected (amphiqueue-only flags)
 
 Express lane and work shedding remain allowed on the `lb` push path, same as other push policies.
@@ -157,6 +170,12 @@ Express lane and work shedding remain allowed on the `lb` push path, same as oth
   --callgraph tests/chain/3/callgraph.json \
   --load-file tests/chain/3/load.json \
   --n 100000
+
+./target/release/ms \
+  --lb-policy cl-prequal \
+  --callgraph tests/chain/3/callgraph.json \
+  --load-file tests/chain/3/load.json \
+  --n 100000
 ```
 
 ## Source map
@@ -164,11 +183,11 @@ Express lane and work shedding remain allowed on the `lb` push path, same as oth
 | File | Role |
 |------|------|
 | [`src/prequal.rs`](../src/prequal.rs) | Wire types, constants, `CandidatePool` |
-| [`src/policy.rs`](../src/policy.rs) | `LoadBalancePolicyKind::Prequal`, validation |
+| [`src/policy.rs`](../src/policy.rs) | `LoadBalancePolicyKind::Prequal`, `ClPrequal`, validation |
 | [`src/load_balancer.rs`](../src/load_balancer.rs) | `lb` request path, probe replies |
 | [`src/server.rs`](../src/server.rs) | `lb` probe handler / RIF reply |
 | [`src/lb_simulate.rs`](../src/lb_simulate.rs) | `lb` probe port wiring |
-| [`src/microservice/balancer.rs`](../src/microservice/balancer.rs) | `ms` outbound prequal dispatch / probe replies |
+| [`src/microservice/balancer.rs`](../src/microservice/balancer.rs) | `ms` outbound prequal dispatch / probe replies (`ReplicaBalancer` and `DownstreamBalancer`) |
 | [`src/microservice/replica.rs`](../src/microservice/replica.rs) | `ms` probe handler / RIF reply |
 | [`src/microservice/simulate.rs`](../src/microservice/simulate.rs) | `ms` probe port wiring |
 
@@ -177,6 +196,7 @@ Express lane and work shedding remain allowed on the `lb` push path, same as oth
 ```bash
 cargo test --test lb_prequal
 cargo test --test ms_prequal
+cargo test --test ms_cl
 cargo test --lib prequal
 ```
 

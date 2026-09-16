@@ -186,6 +186,8 @@ pub enum LoadBalancePolicyKind {
     ClR,
     #[value(name = "cl-rr")]
     ClRr,
+    #[value(name = "cl-prequal")]
+    ClPrequal,
     #[value(name = "corr")]
     Corr,
 }
@@ -202,7 +204,7 @@ impl LoadBalancePolicyKind {
             Self::LeastRequest => Box::new(LeastRequestPolicy),
             Self::Centralized | Self::Jbsq => Box::new(CentralizedPolicy),
             Self::AmphiQueue | Self::AmphiQueueShare => Box::new(AmphiQueuePolicy),
-            Self::Prequal => Box::new(PrequalPolicy),
+            Self::Prequal | Self::ClPrequal => Box::new(PrequalPolicy),
             Self::Cl | Self::ClLr | Self::ClR | Self::ClRr | Self::Corr => {
                 Box::new(PowerOfTwoPolicy)
             }
@@ -239,6 +241,15 @@ impl LoadBalancePolicyKind {
         matches!(self, Self::Prequal)
     }
 
+    pub fn is_cl_prequal(self) -> bool {
+        matches!(self, Self::ClPrequal)
+    }
+
+    /// Async RIF probe-pool protocol (decentralized or shared outbound).
+    pub fn uses_prequal_protocol(self) -> bool {
+        matches!(self, Self::Prequal | Self::ClPrequal)
+    }
+
     pub fn is_pull_based(self) -> bool {
         matches!(
             self,
@@ -261,6 +272,7 @@ impl LoadBalancePolicyKind {
                 | Self::ClLr
                 | Self::ClR
                 | Self::ClRr
+                | Self::ClPrequal
                 | Self::Corr
                 | Self::AmphiQueueShare
                 | Self::Jbsq
@@ -274,6 +286,7 @@ impl LoadBalancePolicyKind {
                 | Self::ClLr
                 | Self::ClR
                 | Self::ClRr
+                | Self::ClPrequal
                 | Self::Centralized
                 | Self::Jbsq
                 | Self::Corr
@@ -282,10 +295,11 @@ impl LoadBalancePolicyKind {
 
     pub fn ingress_policy(self) -> Box<dyn LoadBalancePolicy> {
         match self {
+            Self::ClR => Box::new(RandomPolicy),
             Self::Cl
             | Self::ClLr
-            | Self::ClR
             | Self::ClRr
+            | Self::ClPrequal
             | Self::Centralized
             | Self::Jbsq
             | Self::Corr
@@ -304,6 +318,7 @@ impl LoadBalancePolicyKind {
                 order: Vec::new(),
                 next: 0,
             }),
+            Self::ClPrequal => Box::new(PrequalPolicy),
             Self::Cl => Box::new(PowerOfTwoPolicy),
             _ => Box::new(PowerOfTwoPolicy),
         }
@@ -469,8 +484,14 @@ mod tests {
     #[test]
     fn prequal_policy_kind_flags() {
         assert!(LoadBalancePolicyKind::Prequal.is_prequal());
+        assert!(!LoadBalancePolicyKind::Prequal.is_cl_prequal());
+        assert!(LoadBalancePolicyKind::Prequal.uses_prequal_protocol());
         assert!(!LoadBalancePolicyKind::Prequal.is_pull_based());
         assert!(!LoadBalancePolicyKind::PowerOfTwo.is_prequal());
+        assert!(LoadBalancePolicyKind::ClPrequal.is_cl_prequal());
+        assert!(!LoadBalancePolicyKind::ClPrequal.is_prequal());
+        assert!(LoadBalancePolicyKind::ClPrequal.uses_prequal_protocol());
+        assert!(!LoadBalancePolicyKind::ClPrequal.is_pull_based());
     }
 
     #[test]
@@ -636,10 +657,12 @@ mod tests {
         assert!(LoadBalancePolicyKind::ClLr.uses_shared_downstream());
         assert!(LoadBalancePolicyKind::ClR.uses_shared_downstream());
         assert!(LoadBalancePolicyKind::ClRr.uses_shared_downstream());
+        assert!(LoadBalancePolicyKind::ClPrequal.uses_shared_downstream());
         assert!(LoadBalancePolicyKind::Centralized.uses_shared_downstream());
         assert!(LoadBalancePolicyKind::Jbsq.uses_shared_downstream());
         assert!(LoadBalancePolicyKind::Corr.uses_shared_downstream());
         assert!(!LoadBalancePolicyKind::PowerOfTwo.uses_shared_downstream());
+        assert!(!LoadBalancePolicyKind::Prequal.uses_shared_downstream());
     }
 
     #[test]
@@ -659,6 +682,7 @@ mod tests {
         assert!(LoadBalancePolicyKind::ClLr.is_ms_only());
         assert!(LoadBalancePolicyKind::ClR.is_ms_only());
         assert!(LoadBalancePolicyKind::ClRr.is_ms_only());
+        assert!(LoadBalancePolicyKind::ClPrequal.is_ms_only());
         assert!(LoadBalancePolicyKind::Corr.is_ms_only());
         assert!(LoadBalancePolicyKind::AmphiQueueShare.is_ms_only());
         assert!(LoadBalancePolicyKind::Jbsq.is_ms_only());
@@ -722,19 +746,32 @@ mod tests {
     }
 
     #[test]
-    fn cl_r_and_cl_rr_ingress_is_power_of_two() {
+    fn cl_r_ingress_is_random() {
+        crate::rng::enter_run(Some(42));
+        let mut expected = RandomPolicy;
+        let loads = [3u32, 0, 7, 2];
+        let expected_pick = expected.select(&loads);
+
+        crate::rng::enter_run(Some(42));
+        let mut cl_r = LoadBalancePolicyKind::ClR.ingress_policy();
+        assert_eq!(cl_r.select(&loads), expected_pick);
+        crate::rng::exit_run();
+    }
+
+    #[test]
+    fn cl_rr_and_cl_prequal_ingress_is_power_of_two() {
         crate::rng::enter_run(Some(42));
         let mut cl = LoadBalancePolicyKind::Cl.ingress_policy();
         let loads = [3u32, 0, 7, 2];
         let cl_pick = cl.select(&loads);
 
         crate::rng::enter_run(Some(42));
-        let mut cl_r = LoadBalancePolicyKind::ClR.ingress_policy();
-        assert_eq!(cl_r.select(&loads), cl_pick);
-
-        crate::rng::enter_run(Some(42));
         let mut cl_rr = LoadBalancePolicyKind::ClRr.ingress_policy();
         assert_eq!(cl_rr.select(&loads), cl_pick);
+
+        crate::rng::enter_run(Some(42));
+        let mut cl_prequal = LoadBalancePolicyKind::ClPrequal.ingress_policy();
+        assert_eq!(cl_prequal.select(&loads), cl_pick);
         crate::rng::exit_run();
     }
 

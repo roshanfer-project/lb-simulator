@@ -258,6 +258,20 @@ mod tests {
     }
 
     #[test]
+    fn parses_cl_prequal_lb_policy() {
+        let cli = Args::parse_from([
+            "ms",
+            "--callgraph",
+            "tests/fanin/callgraph.json",
+            "--load-file",
+            "tests/fanin/load.json",
+            "--lb-policy",
+            "cl-prequal",
+        ]);
+        assert_eq!(cli.lb_policy, LoadBalancePolicyKind::ClPrequal);
+    }
+
+    #[test]
     fn parses_corr_lb_policy() {
         let cli = Args::parse_from([
             "ms",

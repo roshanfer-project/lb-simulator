@@ -50,6 +50,9 @@ MS_LB_POLICIES = (
     "prequal",
     "cl",
     "cl-lr",
+    "cl-r",
+    "cl-rr",
+    "cl-prequal",
     "corr",
 )
 MS_SCHEDULING_POLICIES = ("fifo", "edf")
@@ -526,6 +529,8 @@ def validate_lb_args(args: argparse.Namespace) -> None:
 def validate_prequal_subset(lb_policy: str, lb_subset_size: int) -> None:
     if lb_policy == "prequal" and lb_subset_size > 0:
         raise SystemExit("--lb-subset-size is not supported with --lb-policy prequal")
+    if lb_policy == "cl-prequal" and lb_subset_size > 0:
+        raise SystemExit("--lb-subset-size is not supported with --lb-policy cl-prequal")
     if lb_policy == "amphiqueue-share" and lb_subset_size > 0:
         raise SystemExit("--lb-subset-size is not supported with --lb-policy amphiqueue-share")
 

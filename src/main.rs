@@ -612,6 +612,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             LoadBalancePolicyKind::ClLr => "cl-lr",
             LoadBalancePolicyKind::ClR => "cl-r",
             LoadBalancePolicyKind::ClRr => "cl-rr",
+            LoadBalancePolicyKind::ClPrequal => "cl-prequal",
             LoadBalancePolicyKind::Corr => "corr",
             LoadBalancePolicyKind::AmphiQueueShare => "amphiqueue-share",
             LoadBalancePolicyKind::Jbsq => "jbsq",
